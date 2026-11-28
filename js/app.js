@@ -572,7 +572,7 @@
   const stats = saved.stats || {};
   function save() {
     let su = setup; // an online challenge's setup is not the mode to come back to
-    try { if (ui.onSetup) su = Object.assign({}, setup, { mode: ui.onSetup.prev || setup.mode }); } catch (e) { /* before ui exists */ }
+    try { su = Object.assign({}, setup, ui.onSetup ? { mode: ui.onSetup.prev || 'human', online: true } : { online: false }); } catch (e) { /* before ui exists */ }
     try { localStorage.setItem(KEY, JSON.stringify({ settings: settings, setup: su, stats: stats })); } catch (e) { /* private mode */ }
   }
 
@@ -581,7 +581,7 @@
   let G = null;       // current game
   let custom = null;  // loaded custom variant { uci, title, fen, ini, glyphs }
   let customErr = '';
-  const ui = { sgHover: -1, tab: 'new', flipped: setup.color === 'b', sel: null, mode: null, draft: [], arrows: [], marks: [], drag: null, paint: null, overlay: null, rc: -1, dropFrom: -1, hintArrow: null, hintWanted: false, thinking: false, premoves: [], pwSet: 'a', eval: { cp: 0, mate: null, depth: 0 } };
+  const ui = { onSetup: null, sgHover: -1, tab: 'new', flipped: setup.color === 'b', sel: null, mode: null, draft: [], arrows: [], marks: [], drag: null, paint: null, overlay: null, rc: -1, dropFrom: -1, hintArrow: null, hintWanted: false, thinking: false, premoves: [], pwSet: 'a', eval: { cp: 0, mate: null, depth: 0 } };
   const ed = { board: [], W: 8, H: 8, turn: 'w', castling: '', brush: null, errs: [], terrain: { walls: [], water: [], portals: [], holes: [] }, ghosts: [], snipers: [], helmets: [], vests: [] };
 
   const engine = new Engine();
@@ -1563,7 +1563,6 @@
     closeOverlay();
     if (from === 'editor') ed.touched = false;
     const navTab = SETUP_STEPS.some((x) => x[0] === tab) ? 'new' : tab; // the four setup steps are one entry in the sidebar
-    if (ui.onSetup && navTab !== 'new') onlineSetupEnd();
     document.querySelectorAll('.nav').forEach((b) => b.classList.toggle('on', b.dataset.tab === navTab || (b.dataset.tab === 'more' && MORE_TABS.indexOf(navTab) >= 0)));
     document.querySelectorAll('.view').forEach((v) => v.classList.toggle('on', v.id === 'view-' + tab));
     document.body.dataset.tab = tab; // the phone layout hides the board on the pages that do not use it
@@ -5980,30 +5979,22 @@
     renderRatings();
     const box = $('#bots'), kind = engineKind(), fairy = kind === 'fairy', V = Fairy.byId(setup.variant), botsMode = setup.mode === 'bots';
     const localMode = setup.mode === 'local';
-    seg($('#modeSeg'), [['human', 'Against a bot'], ['local', 'Two players'], ['bots', 'Bot match']], setup.mode, (v) => {
-      setup.mode = v;
+    // four ways to play: a bot, a friend online, two at this device, two bots
+    seg($('#modeSeg'), [['human', 'Play a bot'], ['online', 'Challenge a friend'], ['local', 'Local'], ['bots', 'Bot vs Bot']], ui.onSetup ? 'online' : setup.mode, (v) => {
+      if (v === 'online') { if (!ui.onSetup) ui.onSetup = { prev: setup.mode }; setup.mode = 'local'; if (ON) ON.start(); }
+      else { ui.onSetup = null; setup.mode = v; }
       if (!G || G.over) { ui.flipped = v === 'human' && setup.color === 'b'; buildSquares(); }
       changed();
     });
     $('#humanBox').style.display = botsMode || localMode ? 'none' : '';
     $('#colorBox').style.display = botsMode || localMode ? 'none' : '';
     $('#localBox').style.display = localMode && !ui.onSetup ? '' : 'none';
-    // an online challenge being set up: no bots, no mode, no colour or clock here (the challenge has those)
+    // challenging a friend: the opponent, colour, clock and rating are the challenge's; the bot clock and ratings go
     const os = !!ui.onSetup;
-    [$('#modeSeg'), $('#modeSeg').previousElementSibling, $('#clockSeg'), $('#clockSeg').previousElementSibling, $('#ratings')].forEach((el) => { if (el) el.classList.toggle('onset-hide', os); });
-    let osb = $('#onSetupBar');
-    if (os && !osb) { osb = h('div', 'onsetbar'); osb.id = 'onSetupBar'; $('#view-new .scroll').prepend(osb); }
-    if (osb) {
-      osb.style.display = os ? '' : 'none';
-      if (os) {
-        const to = onl.form.to;
-        osb.innerHTML = '<b>' + (to ? '<span>Online challenge for</span> ' + nameH(to) : '<span>Online challenge</span>') + '</b>' +
-          '<p>Variant, power-ups for White and Black, handicaps and the board are set on these pages. Clock, colour and who may take it are in the challenge.</p>' +
-          '<div class="onsetbtns"><button class="btn sm" id="onSetBack">Back to the challenge</button><button class="btn sm" id="onSetLeave">Set up a game here instead</button></div>';
-        $('#onSetBack').onclick = () => setTab('online');
-        $('#onSetLeave').onclick = () => { onlineSetupEnd(); renderAll(); };
-      }
-    }
+    [$('#clockSeg'), $('#clockSeg').previousElementSibling, $('#ratings')].forEach((el) => { if (el) el.classList.toggle('onset-hide', os); });
+    let fbx = $('#friendBox');
+    if (os && !fbx) { fbx = h('div', ''); fbx.id = 'friendBox'; $('#humanBox').before(fbx); }
+    if (fbx) { fbx.style.display = os ? '' : 'none'; if (os) renderFriendBox(fbx); }
     // king capture follows the game (autoKC): shown only when it is on, with the reason
     const kc = autoKC();
     $('#kcBox').style.display = kc.on ? '' : 'none';
@@ -6256,7 +6247,7 @@
   ];
   function stepValues() {
     const V = Fairy.byId(setup.variant), bots = setup.mode === 'bots', local = setup.mode === 'local';
-    const opp = bots ? 'Bot match' : local ? (ui.onSetup ? 'Online' : 'Two players') : botLabel(botById(setup.bot), engineKind() === 'fairy', ownName()).name;
+    const opp = bots ? 'Bot vs Bot' : local ? (ui.onSetup ? (onl.form.to || 'Open challenge') : 'Local') : botLabel(botById(setup.bot), engineKind() === 'fairy', ownName()).name;
     const vname = V.id === 'custom' && custom ? custom.title : V.name;
     const n = powerNames(setup.powers).length + (setup.ai.use === 'own' && setup.powers2 ? powerNames(setup.powers2).length : 0);
     const pw = V.checkers ? 'off in Checkers' : n ? n + ' active' : 'none';
@@ -6306,8 +6297,9 @@
       row('White', '<b>' + lw.name + '</b> (' + lw.tag + ')');
       row('Black', '<b>' + lk.name + '</b> (' + lk.tag + ')');
     } else if (local && ui.onSetup) {
-      head = onl.form.to ? '<span>Online challenge for</span> <b class="notranslate">' + escH(onl.form.to) + '</b>' : 'Online challenge';
+      head = onl.form.to ? '<span>Online challenge for</span> <b class="notranslate">' + escH(onl.form.to) + '</b>' : 'Open online challenge';
       row('You play', { w: 'White', b: 'Black', r: 'random colours' }[onl.form.color] || 'random colours');
+      row('Rated', onl.form.rated ? 'yes, when both sides play the same game' : 'no');
     } else if (local) {
       head = 'Two players at one board';
       if (setup.flipEach) row('Board', 'turns after each move');
@@ -6338,9 +6330,11 @@
     const errs = startErrs();
     if (errs.length) html += '<div class="err">' + errs[0] + '</div>';
     $('#summary').innerHTML = html;
-    $('#startBtn').disabled = errs.length > 0 || (!!ui.onSetup && !!onl.busy);
-    if (ui.onSetup) $('#startBtn').textContent = 'Post challenge';
-    else if ($('#startBtn').textContent === 'Post challenge') $('#startBtn').textContent = 'Start game';
+    const offline = !!ui.onSetup && !(ON && ON.user && ON.status === 'online');
+    $('#startBtn').disabled = errs.length > 0 || (!!ui.onSetup && (!!onl.busy || offline || !!(ON && ON.liveGame())));
+    const sb = $('#startBtn'); // the page may show it translated: a mark says whose words are on it
+    if (ui.onSetup) { if (!sb.dataset.online) { sb.dataset.online = '1'; sb.textContent = 'Send challenge'; } }
+    else if (sb.dataset.online) { delete sb.dataset.online; sb.textContent = 'Start game'; }
   }
 
   function renderSettings() {
@@ -10451,7 +10445,6 @@
       const hasHc = !!(spec.hc && ['w', 'b'].some((c) => spec.hc[c] && Object.keys(spec.hc[c]).some((k) => spec.hc[c][k] && !(k === 'time' && spec.hc[c][k] === 1)))) || !!(spec.odds && (spec.odds.w || spec.odds.b));
       await ON.seek({ spec: spec, color: onl.form.color, clock: clock, turn0: turn0, rated: onl.form.rated && !hasHc, private: onl.form.priv, to: onl.form.to, label: onlineLabel(spec, spec.clock) });
       onl.msg = onl.form.priv ? 'Challenge posted. Give the code to your friend.' : 'Challenge posted. It starts when someone takes it.';
-      onl.newOpen = false;
       if (onl.toOnce) { onl.toOnce = false; onl.form.to = ''; onlineSaveForm(); } // a friend's challenge was for that once
     } catch (e) { toast(e && e.error ? onErr(e) : (e.message || 'The game could not be set up')); }
     onl.busy = false; renderOnline();
@@ -10479,18 +10472,56 @@
     const u = s < 3600 ? [Math.max(1, Math.round(s / 60)), 'minute'] : s < 86400 ? [Math.round(s / 3600), 'hour'] : s < 86400 * 60 ? [Math.round(s / 86400), 'day'] : [Math.round(s / 86400 / 30), 'month'];
     return rtf ? rtf.format(-u[0], u[1]) : new Date(t).toLocaleString();
   };
-  // New Game as the setup of an online challenge: a game for two (White's and Black's power-ups), the bot parts hidden
+  // New Game in its 'Challenge a friend' mode: a game for two (White's and Black's power-ups), sent as a challenge
   function onlineSetupStart() {
     if (!ui.onSetup) ui.onSetup = { prev: setup.mode };
     setup.mode = 'local';
     setTab('new');
     changed();
   }
-  function onlineSetupEnd() {
-    if (!ui.onSetup) return;
-    setup.mode = ui.onSetup.prev || 'human';
-    ui.onSetup = null;
-    changed();
+  // the opponent part of that mode: a friend (or anyone), the colour, the clock, rated or not
+  function renderFriendBox(box) {
+    const me = ON && ON.user, st = ON ? ON.status : 'offline', f = onl.form;
+    let html = '<h3>Opponent</h3>';
+    if (!ON) html += '<p class="sub">Online play is not available here.</p>';
+    else if (!me) html += '<div class="fb-note"><b>Sign in to challenge a friend</b><p>Online games need an account: only a name and a password, no mail address.</p><button class="btn green" data-fb="signin">Sign in or create an account</button></div>';
+    else if (st !== 'online') html += '<div class="fb-note"><b>' + (st === 'offline' ? 'The server is not reachable right now' : 'Looking for the server') + '</b><p>Online games run on the owner\'s computer. When it is on, you can challenge friends here.</p>' + (st === 'offline' ? '<button class="btn" data-fb="retry">Try again</button>' : '') + '</div>';
+    else {
+      const fs = ON.friends().filter((x) => x.state === 'ok'), to = (f.to || '').toLowerCase();
+      const card = (name, pic, title, sub, on) => '<button class="fp' + (on ? ' on' : '') + '" data-fto="' + escH(name) + '">' + pic + '<span class="fp-tx"><b>' + title + '</b><small>' + sub + '</small></span></button>';
+      html += '<div class="fpick">' + card('', '<span class="fp-any">?</span>', '<span>Anyone</span>', '<span>open challenge</span>', !to) +
+        fs.map((x) => card(x.name, avH(x.avatar, x.name, 36), nameH(x.name) + ' <span class="notranslate fp-rt">' + x.rating + '</span>',
+          x.playing ? '<i class="on-led wait"></i><span>playing</span>' : x.online ? '<i class="on-led ok"></i><span>online</span>' : '<i class="on-led"></i><span>offline</span>', to === x.name.toLowerCase())).join('') + '</div>';
+      if (!fs.length) html += '<p class="sub">No friends yet: add them in the Online tab, or type a name below.</p>';
+      const other = to && !fs.some((x) => x.name.toLowerCase() === to);
+      html += '<label class="fb-other"><span>Or a player by name</span><input id="fbTo" placeholder="Player name" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="20" value="' + escH(other ? f.to : '') + '"></label>';
+      if (!to) html += '<div class="setrow"><div>Private<small>Not listed in the lobby: whoever has its code can take it.</small></div><button class="sw' + (f.priv ? ' on' : '') + '" data-fb="priv"></button></div>';
+      if (ON.liveGame()) html += '<p class="sub fb-warn">You are in an online game right now. Finish it first.</p>';
+    }
+    if (me) {
+      html += '<h3>You play</h3><div class="seg" id="fbColor"></div><h3>Clock</h3><div class="seg" id="fbClock"></div>' +
+        '<div class="setrow"><div>Rated<small>Counts for the rating when both sides play the same game: no handicaps, the same power-ups.</small></div><button class="sw' + (f.rated ? ' on' : '') + '" data-fb="rated"></button></div>';
+    }
+    const act = document.activeElement, keep = act && act.id === 'fbTo' ? { v: act.value, a: act.selectionStart } : null;
+    box.innerHTML = html;
+    if (keep) { const el = box.querySelector('#fbTo'); if (el) { el.value = keep.v; el.focus({ preventScroll: true }); try { el.setSelectionRange(keep.a, keep.a); } catch (e) { /* no cursor */ } } }
+    const upd = () => { onlineSaveForm(); changed(); };
+    box.querySelectorAll('[data-fto]').forEach((b) => { b.onclick = () => { f.to = b.dataset.fto; f.priv = false; upd(); }; });
+    box.querySelectorAll('[data-fb]').forEach((b) => {
+      b.onclick = () => {
+        const k = b.dataset.fb;
+        if (k === 'signin') { onl.auth = onl.form.name ? 'login' : 'register'; setTab('online'); return; }
+        if (k === 'retry') { ON.retry(); return; }
+        f[k] = !f[k]; upd();
+      };
+    });
+    const ti = box.querySelector('#fbTo');
+    if (ti) {
+      ti.oninput = () => { f.to = ti.value.trim(); box.querySelectorAll('.fp').forEach((c) => c.classList.toggle('on', c.dataset.fto.toLowerCase() === f.to.toLowerCase())); onlineSaveForm(); renderSummary(); renderSteps(); };
+      ti.onchange = upd;
+    }
+    const cs = box.querySelector('#fbColor'); if (cs) seg(cs, [['w', 'White'], ['r', 'Random'], ['b', 'Black']], f.color, (v) => { f.color = v; upd(); });
+    const ks = box.querySelector('#fbClock'); if (ks) seg(ks, ONLINE_CLOCKS, f.clock, (v) => { f.clock = v; upd(); });
   }
   function onlineOpenPlayer(name) {
     if (!name || !ON || !ON.user) return;
@@ -10583,18 +10614,7 @@
       html += '<div class="on-seg on-tabs">' + tabs.map((t) => '<button class="' + (onl.view === t[0] ? 'on' : '') + '" data-onv="' + t[0] + '"><span>' + t[1] + '</span>' + (t[0] === 'friends' && asks ? '<i class="on-badge notranslate">' + asks + '</i>' : '') + '</button>').join('') + '</div>';
       if (onl.view === 'play') {
         const mine = (L && L.seeks || []).filter((s) => s.mine), others = (L && L.seeks || []).filter((s) => !s.mine);
-        if (!onl.newOpen) html += '<button class="btn green on-wide on-newbtn" data-on="newopen"' + (live ? ' disabled' : '') + '>New challenge</button>';
-        else {
-          html += '<div class="gm-card on-card"><div class="on-head"><h3>New challenge</h3><button class="btn sm" data-on="newclose">Close</button></div>' +
-            '<div class="on-sum"><span>' + labelH(onlineLabel(onlineSpecSafe(), onl.form.clock)) + '</span><button class="btn sm" data-on="setup">Change</button></div>' +
-            '<p class="on-dim small">Variant, power-ups, handicaps and board come from New Game.</p>' +
-            '<div class="on-grid"><label><span>Clock</span><select id="onClock">' + ONLINE_CLOCKS.map((c) => '<option value="' + c[0] + '"' + (onl.form.clock === c[0] ? ' selected' : '') + '>' + c[1] + '</option>').join('') + '</select></label>' +
-            '<label><span>You play</span><select id="onColor"><option value="r"' + (onl.form.color === 'r' ? ' selected' : '') + '>Random</option><option value="w"' + (onl.form.color === 'w' ? ' selected' : '') + '>White</option><option value="b"' + (onl.form.color === 'b' ? ' selected' : '') + '>Black</option></select></label>' +
-            '<label class="on-to"><span>Only for</span><input id="onTo" placeholder="anyone" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="20" value="' + escH(onl.form.to) + '"></label></div>' +
-            '<label class="on-check"><input type="checkbox" id="onRated"' + (onl.form.rated ? ' checked' : '') + '> Rated (not with handicaps)</label>' +
-            '<label class="on-check"><input type="checkbox" id="onPriv"' + (onl.form.priv ? ' checked' : '') + '> Private: not in the list, joined by its code</label>' +
-            '<button class="btn green on-wide" data-on="seek"' + (onl.busy || live ? ' disabled' : '') + '>Post challenge</button></div>';
-        }
+        html += '<button class="btn green on-wide on-newbtn" data-on="newopen"' + (live ? ' disabled' : '') + '>New challenge</button>';
         if (onl.msg) html += '<p class="on-ok">' + escH(onl.msg) + '</p>';
         if (mine.length) html += '<div class="gm-card on-card"><h3>Your challenges</h3>' + mine.map((s) => '<div class="on-seek"><div><b>' + labelH(s.label) + '</b><small><span>' + (s.color === 'r' ? 'random colours' : s.color === 'w' ? 'you play White' : 'you play Black') + '</span>' + (s.rated ? ' <span class="chip">Rated</span>' : '') + (s.to ? ', <span>only for</span> ' + nameH(s.to) : '') + (s.private || s.to ? ', <span>code</span> <b class="on-code notranslate">' + escH(s.code) + '</b>' : '') + '</small></div><button class="btn sm" data-oncancel="' + escH(s.id) + '">Cancel</button></div>').join('') + '<p class="on-dim small">Waiting for someone to take it.</p></div>';
         html += '<div class="gm-card on-card"><h3>Open challenges</h3>' + (others.length ? others.map((s) => '<div class="on-seek"><div class="on-who on-plink" data-onp="' + escH(s.name) + '">' + avH(s.avatar, s.name, 34) + '<div><b>' + nameH(s.name) + '</b> (' + s.rating + ')' + (O.friendOf(s.name) && O.friendOf(s.name).state === 'ok' ? ' <span class="chip">Friend</span>' : '') + '<small>' + labelH(s.label) + (s.rated ? ' <span class="chip">Rated</span>' : '') + (s.color === 'w' ? ', <span>plays White</span>' : s.color === 'b' ? ', <span>plays Black</span>' : '') + (s.to ? ', <span>for you</span>' : '') + '</small></div></div><button class="btn green sm" data-onaccept="' + escH(s.id) + '"' + (live ? ' disabled' : '') + '>Play</button></div>').join('') : '<p class="on-dim">None right now. Post one, or join a friend\'s by its code.</p>') +
@@ -10678,8 +10698,7 @@
           if (G && G.online && !G.over) { if (!leaveRunning('')) return; }
           ON.logout(); onl.auth = 'login'; onl.view = 'play'; onl.player = null; onl.profile = null; onl.history = null; renderOnline(); }
         else if (k === 'seek') onlineSeek();
-        else if (k === 'newopen') { onl.newOpen = true; onl.msg = ''; renderOnline(); }
-        else if (k === 'newclose') { onl.newOpen = false; renderOnline(); }
+        else if (k === 'newopen') { onl.msg = ''; onlineSetupStart(); }
         else if (k === 'setup') onlineSetupStart();
         else if (k === 'join') {
           const c = val('onCode').trim();
@@ -10721,7 +10740,7 @@
     box.querySelectorAll('[data-onf]').forEach((b) => {
       b.onclick = () => {
         const nm = b.dataset.name, what = b.dataset.onf;
-        if (what === 'challenge') { onl.form.to = nm; onl.toOnce = true; onl.view = 'play'; onl.newOpen = true; onl.msg = ''; renderOnline(); return; }
+        if (what === 'challenge') { onl.form.to = nm; onl.toOnce = true; onl.msg = ''; onlineSetupStart(); return; }
         if (what === 'remove' && ON.friendOf(nm) && ON.friendOf(nm).state === 'ok' && !confirm('Remove ' + nm + ' from your friends?')) return;
         b.disabled = true;
         onlineFriend(nm, what);
@@ -10730,8 +10749,6 @@
     const fin = $('#onFriend'); if (fin) fin.onkeydown = (e) => { if (e.key === 'Enter') { const nm = fin.value.trim(); if (nm) onlineFriend(nm, 'add', () => { fin.value = ''; }); } };
     box.querySelectorAll('[data-ownuser]').forEach((b) => { b.onclick = () => ownerUserAct(b.dataset.ownuser, b.dataset.what); });
     box.querySelectorAll('[data-ownabort]').forEach((b) => { b.onclick = () => { if (confirm('Call this game off? Nobody wins, it is not rated.')) ON.ownerAbort(b.dataset.ownabort).then(ownerRefresh, (e) => toast(onErr(e))); }; });
-    const form = (id, key, num, check) => { const el = $('#' + id); if (el) el.onchange = () => { onl.form[key] = check ? el.checked : num ? +el.value : el.value.trim(); onlineSaveForm(); renderOnline(); }; };
-    form('onClock', 'clock', true); form('onColor', 'color'); form('onTo', 'to'); form('onRated', 'rated', false, true); form('onPriv', 'priv', false, true);
     const code = $('#onCode'); if (code) code.oninput = () => { onl.code = code.value; };
     const enter = (e) => { if (e.key === 'Enter') auth(onl.auth === 'register' ? ON.register : ON.login); };
     ['onPass', 'onPass2'].forEach((id) => { const el = $('#' + id); if (el) el.onkeydown = enter; });
@@ -10800,6 +10817,8 @@
     ON.onGame(onlineGame);
     if (ON.token) ON.start(); // signed in: listen from the start, a game may be waiting
     if (ui.tab === 'online') onlineEnter(); // opened straight on the Online tab (?tab=online): that step ran before ON was set
+    if (setup.online && !ui.onSetup) { ui.onSetup = { prev: setup.mode }; setup.mode = 'local'; ON.start(); changed(); } // last time it was 'Challenge a friend'
+    ON.onChange(() => { if (ui.onSetup && SETUP_STEPS.some((x) => x[0] === ui.tab)) { renderSetup(); renderSummary(); renderSteps(); } });
   }
 
   // Debug handle for the console.
