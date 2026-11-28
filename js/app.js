@@ -10799,6 +10799,7 @@
     });
     ON.onGame(onlineGame);
     if (ON.token) ON.start(); // signed in: listen from the start, a game may be waiting
+    if (ui.tab === 'online') onlineEnter(); // opened straight on the Online tab (?tab=online): that step ran before ON was set
   }
 
   // Debug handle for the console.

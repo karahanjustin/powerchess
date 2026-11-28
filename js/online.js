@@ -13,6 +13,10 @@
     token: null, user: null, lobby: null, games: {}, error: '', rev: 0, owner: false, why: ''
   };
   var listeners = [], gameListeners = [], polling = false, findTimer = null, stopped = true, pollCtl = null, findGen = 0;
+  var URL_KEY = 'powerchess_online_url', fails = 0, lastPoll = 0, pollGen = 0;
+  // the address that worked last time: tried at once, next to the Worker, so a start usually needs one request
+  var lastUrl = null;
+  try { lastUrl = root.localStorage.getItem(URL_KEY); } catch (e) { /* private mode */ }
 
   try { var saved = JSON.parse(root.localStorage.getItem(KEY) || 'null'); if (saved && saved.token) { O.token = saved.token; O.user = saved.user || null; } } catch (e) { /* private mode */ }
   function keep() { try { root.localStorage.setItem(KEY, JSON.stringify({ token: O.token, user: O.user })); } catch (e) { /* private mode */ } }
@@ -62,27 +66,44 @@
       if (local === 'retry') { findTimer = setTimeout(find, 2000); return 'wait'; }
       if (local) return local;
       if (local === false) { O.why = 'off'; return null; } // the owner's own app: the server is switched off
-      return fetchJson(WORKER, {}, 8000).then(function (r) { O.why = r.body && r.body.on ? '' : 'off'; return r.body && r.body.on && r.body.url ? r.body.url : null; }, function () { O.why = 'net'; return null; });
-    }).then(function (url) {
-      if (url === 'wait' || stale()) return false;
-      if (!url) { offline(); return false; }
-      return fetchJson(url + '/api/hello', {}, 8000).then(function (r) {
-        if (stale()) return false;
-        if (r.status !== 200 || !r.body || r.body.name !== 'Power Chess') { O.why = 'down'; offline(); return false; }
-        O.base = url; O.status = 'online'; O.error = ''; O.why = ''; O.hello = r.body;
-        emit();
-        if (O.token) startPolling();
-        return true;
-      }, function () { if (stale()) return false; O.why = 'down'; offline(); return false; });
+      // two ways at once: the last address straight away, and the Worker's word with its hello; the first good one wins
+      var hello = function (url, ms) {
+        return fetchJson(url + '/api/hello', {}, ms).then(function (r) {
+          if (r.status !== 200 || !r.body || r.body.name !== 'Power Chess') throw new Error('down');
+          return { url: url, hello: r.body };
+        });
+      };
+      var viaWorker = fetchJson(WORKER, {}, 6000).then(function (r) {
+        var on = r.body && r.body.on && r.body.url;
+        if (!on) { O.why = 'off'; throw new Error('off'); }
+        return hello(r.body.url, 6000).catch(function (e) { O.why = 'down'; throw e; });
+      }, function (e) { if (O.why !== 'off') O.why = 'net'; throw e; });
+      var tries = [viaWorker];
+      if (lastUrl) tries.push(hello(lastUrl, 4000));
+      return new Promise(function (res) {
+        var left = tries.length;
+        tries.forEach(function (p) { p.then(res, function () { if (--left === 0) res(null); }); });
+      });
+    }).then(function (got) {
+      if (got === 'wait' || stale()) return false;
+      if (!got) { offline(); return false; }
+      if (typeof got === 'string') got = { url: got, hello: null }; // the owner's own app: its local server
+      O.base = got.url; O.status = 'online'; O.error = ''; O.why = ''; O.hello = got.hello; fails = 0;
+      if (/^https:/.test(got.url)) { lastUrl = got.url; try { root.localStorage.setItem(URL_KEY, got.url); } catch (e) { /* private mode */ } }
+      emit();
+      if (O.token) startPolling();
+      return true;
     });
   }
   function offline() {
     O.base = null; O.status = 'offline'; O.lobby = null;
     emit();
     clearTimeout(findTimer);
-    if (!stopped) findTimer = setTimeout(find, 20000);
+    // soon at first, then less often: a server that is just restarting is back in seconds
+    fails++;
+    if (!stopped) findTimer = setTimeout(find, Math.min(15000, 1500 * Math.pow(2, fails - 1)));
   }
-  function lost() { if (O.status === 'online') { O.status = 'finding'; emit(); clearTimeout(findTimer); findTimer = setTimeout(find, 1500); } }
+  function lost() { if (O.status === 'online') { O.status = 'finding'; emit(); clearTimeout(findTimer); findTimer = setTimeout(find, 300); } }
   O.start = function () { if (!stopped) return; stopped = false; find(); };
   O.stop = function () { stopped = true; clearTimeout(findTimer); if (pollCtl) pollCtl.abort(); };
   O.retry = function () { stopped = false; return find(); };
@@ -92,17 +113,22 @@
     if (polling || !O.base || !O.token) return;
     polling = true;
     O.rev = 0;
+    var gen = ++pollGen;
+    lastPoll = Date.now();
     (function loop() {
+      if (gen !== pollGen) return; // a newer loop took over
       if (!O.base || !O.token || stopped) { polling = false; return; }
       var headers = { Authorization: 'Bearer ' + O.token };
       pollCtl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      var t = setTimeout(function () { if (pollCtl) pollCtl.abort(); }, 40000);
+      var t = setTimeout(function () { if (pollCtl) pollCtl.abort(); }, 32000); // the server answers within 25 s
       fetch(O.base + '/api/poll?since=' + O.rev, { headers: headers, cache: 'no-store', mode: 'cors', signal: pollCtl ? pollCtl.signal : undefined }).then(function (r) {
         clearTimeout(t);
         if (r.status === 401) { O.token = null; O.user = null; keep(); polling = false; emit(); return null; }
         if (r.status !== 200) throw new Error('poll ' + r.status);
         return r.json();
       }).then(function (j) {
+        if (gen !== pollGen) return;
+        lastPoll = Date.now();
         if (!j) return;
         O.rev = j.rev;
         if (j.lobby) { O.lobby = j.lobby; if (j.lobby.me) { O.user = j.lobby.me; keep(); } }
@@ -112,15 +138,24 @@
         setTimeout(loop, 30);
       }).catch(function () {
         clearTimeout(t);
+        if (gen !== pollGen) return; // ended on purpose for a fresh one
         polling = false;
         if (!stopped && O.token) lost(); // signed out: the poll was ended on purpose, the server is still there
       });
     })();
   }
+  // a poll that has not answered for longer than the server ever waits is dead (a phone that slept): start a new one
+  function freshPoll() {
+    if (!polling || Date.now() - lastPoll < 30000) return;
+    pollGen++; polling = false;
+    if (pollCtl) pollCtl.abort();
+    startPolling();
+  }
   // back from the background (a phone): the poll may have died with the page asleep
   if (root.document) root.document.addEventListener('visibilitychange', function () {
-    if (root.document.visibilityState === 'visible' && !stopped) { if (O.status !== 'online') find(); else if (!polling) startPolling(); }
+    if (root.document.visibilityState === 'visible' && !stopped) { if (O.status === 'offline') find(); else if (O.status === 'online') { if (!polling) startPolling(); else freshPoll(); } }
   });
+  if (root.addEventListener) root.addEventListener('online', function () { if (!stopped && O.status === 'offline') find(); }); // the network is back
 
   /* ---------- the account ---------- */
   function signedIn(r) {
